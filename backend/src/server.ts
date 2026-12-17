@@ -4,6 +4,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import { hindsight, BANK_ID } from "./hindsight.js";
 import { analyzeWithAI } from "./ai.js";
+
 dotenv.config();
 
 // Remove exact and highly similar duplicate memories
@@ -42,13 +43,67 @@ function removeDuplicateMemories(memories: string[]): string[] {
 
   return uniqueMemories;
 }
+
+// Extract machine ID from a historical memory
+function getMachineId(memory: string): string | null {
+  return memory.match(/\b[A-Z]-\d+\b/i)?.[0]?.toUpperCase() ?? null;
+}
+
+// Extract machine revision
+function getRevision(memory: string): string | null {
+  return memory.match(/\bREV-[A-Z0-9]+\b/i)?.[0]?.toUpperCase() ?? null;
+}
+
+// Identify machine component
+function getComponent(memory: string): string | null {
+  const text = memory.toLowerCase();
+
+  if (text.includes("hydraulic pump")) return "hydraulic pump";
+  if (text.includes("cooling pump")) return "cooling pump";
+  if (text.includes("cooling filter")) return "cooling filter";
+  if (text.includes("hydraulic system")) return "hydraulic system";
+  if (text.includes("electric motor")) return "electric motor";
+  if (text.includes("bearing")) return "bearing";
+
+  return null;
+}
+
+// Check whether the historical memory contains a similar symptom
+function hasSimilarSymptoms(
+  description: string,
+  memory: string
+): boolean {
+  const symptoms = [
+    "overheating",
+    "overheated",
+    "overheat",
+    "vibration",
+    "vibrating",
+    "noise",
+    "pressure loss",
+    "losing pressure",
+    "leak",
+    "leaking"
+  ];
+
+  const current = description.toLowerCase();
+  const historical = memory.toLowerCase();
+
+  return symptoms.some(
+    (symptom) =>
+      current.includes(symptom) && historical.includes(symptom)
+  );
+}
+
 const app = express();
 const PORT = process.env.PORT || 5000;
 
 // Middleware
-app.use(cors({
-  origin: "http://localhost:5173"
-}));
+app.use(
+  cors({
+    origin: "http://localhost:5173"
+  })
+);
 
 app.use(express.json());
 
@@ -61,9 +116,35 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Test incident endpoint
+// Retrieve stored memories from Hindsight
+app.get("/api/memories", async (req, res) => {
+  try {
+    const result = await hindsight.listMemories(BANK_ID, {
+      limit: 100,
+      offset: 0
+    });
 
+    return res.status(200).json({
+      success: true,
+      total: result.total,
+      memories: result.items.map((item) => ({
+        id: item.id,
+        text: item.text,
+        type: item.fact_type,
+        date: item.date
+      }))
+    });
+  } catch (error) {
+    console.error("Memory history error:", error);
 
+    return res.status(500).json({
+      success: false,
+      message: "Unable to retrieve stored Hindsight memories."
+    });
+  }
+});
+
+// Analyze machine incident using Hindsight and Groq
 app.post("/api/incidents/analyze", async (req, res) => {
   try {
     const { machineId, revision, description } = req.body;
@@ -75,48 +156,100 @@ app.post("/api/incidents/analyze", async (req, res) => {
       });
     }
 
-    // 1. Retrieve historical incidents from Hindsight
+    // 1. Retrieve historical memories
     const memoryResult = await hindsight.recall(
       BANK_ID,
-      `${machineId} ${description}`
+      `${machineId} ${revision} ${description}`
     );
 
     const rawMemories = memoryResult.results.map(
-  (item) => item.text
-);
+      (item) => item.text
+    );
 
-const memories = removeDuplicateMemories(rawMemories);
+    const memories = removeDuplicateMemories(rawMemories);
 
-    // 2. Detect historical revision differences
-    const revisionMismatch = memories.some((memory) => {
-      const revisions = memory.match(/REV-[A-Z0-9]+/gi) || [];
+    // 2. Classify historical evidence
+    const directMatches: string[] = [];
+    const relatedCases: string[] = [];
 
-      return revisions.some(
-        (oldRevision) =>
-          oldRevision.toUpperCase() !== revision.toUpperCase()
+    let revisionMismatch = false;
+    let machineMismatch = false;
+
+    const currentComponent = getComponent(description);
+
+    for (const memory of memories) {
+      const oldMachine = getMachineId(memory);
+      const oldRevision = getRevision(memory);
+      const oldComponent = getComponent(memory);
+
+      const sameMachine =
+        oldMachine?.toUpperCase() === machineId.toUpperCase();
+
+      const sameRevision =
+        oldRevision?.toUpperCase() === revision.toUpperCase();
+
+      const sameComponent =
+        currentComponent !== null &&
+        oldComponent !== null &&
+        currentComponent === oldComponent;
+
+      const similarSymptoms = hasSimilarSymptoms(
+        description,
+        memory
       );
-    });
 
-    // 3. Ask Groq to analyze the incident and memories
+      // Exact machine, revision and component match
+      if (sameMachine && sameRevision && sameComponent) {
+        directMatches.push(`[DIRECT MATCH] ${memory}`);
+        continue;
+      }
+
+      // Same machine but different revision
+      if (sameMachine && oldRevision && !sameRevision) {
+        revisionMismatch = true;
+      }
+
+      // Related historical evidence
+      if (sameComponent || similarSymptoms || sameMachine) {
+        relatedCases.push(
+          `[RELATED CASE - VERIFY COMPATIBILITY] ${memory}`
+        );
+
+        if (!sameMachine && oldMachine) {
+          machineMismatch = true;
+        }
+      }
+    }
+
+    // 3. Send classified evidence to Groq
+    const classifiedMemories = [
+      ...directMatches,
+      ...relatedCases
+    ];
+
     const aiAnalysis = await analyzeWithAI({
       machineId,
       revision,
       description,
-      memories,
+      memories: classifiedMemories,
       revisionMismatch
     });
 
-    // 4. Return the complete result to the frontend
+    // 4. Return analysis
     return res.status(200).json({
       success: true,
       machineId,
       currentRevision: revision,
       description,
-      similarIncidents: memories,
+      similarIncidents: classifiedMemories,
+      directMatches,
+      relatedCases,
       revisionMismatch,
-      warning: revisionMismatch
-        ? "Historical incidents involve a different machine revision. Verify the current configuration and approved procedure."
-        : "Verify historical evidence against the current machine configuration.",
+      machineMismatch,
+      warning:
+        machineMismatch || revisionMismatch
+          ? "Some historical evidence comes from a different machine or revision. Verify compatibility before applying any previous resolution."
+          : "Verify historical evidence against the current machine configuration.",
       aiAnalysis
     });
 
@@ -130,7 +263,7 @@ const memories = removeDuplicateMemories(rawMemories);
   }
 });
 
-
+// Store technician-verified incident feedback
 app.post("/api/incidents/feedback", async (req, res) => {
   try {
     const {
@@ -163,14 +296,14 @@ app.post("/api/incidents/feedback", async (req, res) => {
     }
 
     const memory = `
-      Technician-verified industrial incident:
-      Machine ID: ${machineId}
-      Machine Revision: ${revision}
-      Problem: ${description}
-      Root Cause: ${rootCause}
-      Verified Resolution: ${resolution}
-      Verification Status: Confirmed by technician.
-    `;
+Technician-verified industrial incident:
+Machine ID: ${machineId}
+Machine Revision: ${revision}
+Problem: ${description}
+Root Cause: ${rootCause}
+Verified Resolution: ${resolution}
+Verification Status: Confirmed by technician.
+`;
 
     await hindsight.retain(BANK_ID, memory);
 
@@ -191,5 +324,7 @@ app.post("/api/incidents/feedback", async (req, res) => {
 
 // Start server
 app.listen(PORT, () => {
-  console.log(`OpsWise AI backend running at http://localhost:${PORT}`);
+  console.log(
+    `OpsWise AI backend running at http://localhost:${PORT}`
+  );
 });

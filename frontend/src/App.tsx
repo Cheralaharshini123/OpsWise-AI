@@ -1,6 +1,5 @@
 
-import { useState } from "react";
-import ReactMarkdown from "react-markdown";
+import { useState, useEffect } from "react";import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   Activity,
@@ -17,7 +16,9 @@ import {
 import {
   analyzeIncident as analyzeIncidentAPI,
   submitFeedback,
+  getMemoryRecords,
   type AnalysisResult,
+  type MemoryRecord,
 } from "./api";
 import "./App.css";
 
@@ -35,6 +36,31 @@ function App() {
   const [verified, setVerified] = useState(false);
   const [feedbackSaved, setFeedbackSaved] = useState(false);
   const [savingFeedback, setSavingFeedback] = useState(false);
+  const [activePage, setActivePage] = useState("Dashboard");
+
+const [analyzedIncidents, setAnalyzedIncidents] = useState<AnalysisResult[]>([]);
+const [memoryRecords, setMemoryRecords] = useState<MemoryRecord[]>([]);
+const [memoriesLoading, setMemoriesLoading] = useState(false);
+const [memoryError, setMemoryError] = useState("");
+
+useEffect(() => {
+  const loadMemories = async () => {
+    setMemoriesLoading(true);
+    setMemoryError("");
+
+    try {
+      const data = await getMemoryRecords();
+      setMemoryRecords(data.memories);
+    } catch (err) {
+      console.error("Unable to load memories:", err);
+      setMemoryError("Unable to load stored Hindsight memories.");
+    } finally {
+      setMemoriesLoading(false);
+    }
+  };
+
+  loadMemories();
+}, []);
 
   const analyzeIncident = async () => {
     if (!machineId.trim() || !revision.trim() || !description.trim()) {
@@ -55,6 +81,8 @@ function App() {
       });
 
       setResult(data);
+
+setAnalyzedIncidents((previous) => [data, ...previous]);
     } catch (err) {
       setError(
         err instanceof Error
@@ -93,6 +121,8 @@ function App() {
       });
 
       setFeedbackSaved(true);
+      const updatedMemories = await getMemoryRecords();
+setMemoryRecords(updatedMemories.memories);
       setRootCause("");
       setResolution("");
       setVerified(false);
@@ -118,11 +148,35 @@ function App() {
           </div>
         </div>
 
-        <p className="menu-label">WORKSPACE</p>
-        <div className="menu-item active"><Activity size={19} /> Dashboard</div>
-        <div className="menu-item"><ClipboardList size={19} /> Incidents</div>
-        <div className="menu-item"><Brain size={19} /> Memory Records</div>
-        <div className="menu-item"><Cpu size={19} /> Machines</div>
+        
+
+<button
+  className={`menu-item ${activePage === "Dashboard" ? "active" : ""}`}
+  onClick={() => setActivePage("Dashboard")}
+>
+  <Activity size={19} /> Dashboard
+</button>
+
+<button
+  className={`menu-item ${activePage === "Incidents" ? "active" : ""}`}
+  onClick={() => setActivePage("Incidents")}
+>
+  <ClipboardList size={19} /> Incidents
+</button>
+
+<button
+  className={`menu-item ${activePage === "Memory Records" ? "active" : ""}`}
+  onClick={() => setActivePage("Memory Records")}
+>
+  <Brain size={19} /> Memory Records
+</button>
+
+<button
+  className={`menu-item ${activePage === "Machines" ? "active" : ""}`}
+  onClick={() => setActivePage("Machines")}
+>
+  <Cpu size={19} /> Machines
+</button>
 
         <div className="sidebar-bottom">
           <ShieldCheck size={19} />
@@ -136,13 +190,152 @@ function App() {
       <main className="main">
         <header className="topbar">
           <div>
-            <h3>Dashboard</h3>
+            <h3>{activePage}</h3>
             <p>Industrial incident intelligence and memory system</p>
           </div>
           <div className="status"><span /> System Online</div>
         </header>
 
-        <section className="welcome">
+        {/* INCIDENTS PAGE */}
+{activePage === "Incidents" && (
+  <section className="workspace">
+    <h2>Incident History</h2>
+    <p>Incidents analyzed during this session.</p>
+
+    {analyzedIncidents.length === 0 ? (
+      <p>No incidents analyzed yet. Go to Dashboard to analyze one.</p>
+    ) : (
+      analyzedIncidents.map((incident, index) => (
+        <div className="result" key={index}>
+          <h3>{incident.machineId}</h3>
+          <p><strong>Revision:</strong> {incident.currentRevision}</p>
+          <p><strong>Description:</strong> {incident.description}</p>
+          <p>
+            <strong>Configuration alert:</strong>{" "}
+            {incident.revisionMismatch ? "Yes" : "No"}
+          </p>
+        </div>
+      ))
+    )}
+  </section>
+)}
+
+
+{/* MEMORY RECORDS PAGE */}
+{activePage === "Memory Records" && (
+  <section className="workspace">
+    <h2>Hindsight Memory Records</h2>
+    <p>
+      Persistent historical incidents and technician feedback
+      retrieved directly from Hindsight.
+    </p>
+
+    {memoriesLoading ? (
+      <p><Loader2 size={18} /> Loading stored memories...</p>
+    ) : memoryError ? (
+      <p>{memoryError}</p>
+    ) : memoryRecords.length === 0 ? (
+      <p>No stored memory records found.</p>
+    ) : (
+      <>
+        <p>
+          <strong>Total stored memories: {memoryRecords.length}</strong>
+        </p>
+
+        {memoryRecords.map((memory) => (
+          <div className="result" key={memory.id}>
+            <h3><Brain size={18} /> Historical Memory</h3>
+            <p>{memory.text}</p>
+            {memory.type && (
+              <p><strong>Type:</strong> {memory.type}</p>
+            )}
+            {memory.date && (
+              <p><strong>Date:</strong> {memory.date}</p>
+            )}
+          </div>
+        ))}
+      </>
+    )}
+  </section>
+)}
+
+
+
+{/* MACHINES PAGE */}
+{activePage === "Machines" && (
+  <section className="workspace">
+    <h2>Machine Registry</h2>
+    <p>Machine information identified from analyzed incidents.</p>
+
+    {analyzedIncidents.length === 0 ? (
+      <p>No machine records available yet. Analyze an incident first.</p>
+    ) : (
+      Array.from(
+        new Set(analyzedIncidents.map((incident) => incident.machineId))
+      ).map((id) => {
+        const machineIncidents = analyzedIncidents.filter(
+          (incident) => incident.machineId === id
+        );
+
+        const latest = machineIncidents[0];
+
+        const revisions = Array.from(
+          new Set(
+            machineIncidents.map((incident) => incident.currentRevision)
+          )
+        );
+
+        const alerts = machineIncidents.filter(
+          (incident) => incident.revisionMismatch
+        ).length;
+
+        return (
+          <div className="result" key={id}>
+            <h3>
+              <Cpu size={19} /> {id}
+            </h3>
+
+            <p>
+              <strong>Latest revision:</strong>{" "}
+              {latest.currentRevision}
+            </p>
+
+            <p>
+              <strong>Revisions detected:</strong>{" "}
+              {revisions.join(", ")}
+            </p>
+
+            <p>
+              <strong>Total analyzed incidents:</strong>{" "}
+              {machineIncidents.length}
+            </p>
+
+            <p>
+              <strong>Configuration alerts:</strong>{" "}
+              {alerts}
+            </p>
+
+            <p>
+              <strong>Latest incident:</strong>{" "}
+              {latest.description}
+            </p>
+
+            {alerts > 0 && (
+              <div className="revision-warning">
+                <AlertTriangle size={18} />
+                Configuration revision mismatch detected.
+                Technician verification is required.
+              </div>
+            )}
+          </div>
+        );
+      })
+    )}
+  </section>
+)}
+
+
+        <section className="welcome" hidden={activePage !== "Dashboard"}>
           <div>
             <p className="eyebrow">OPERATIONS OVERVIEW</p>
             <h1>Welcome to OpsWise AI</h1>
@@ -151,34 +344,43 @@ function App() {
           <div className="welcome-icon"><Brain size={42} /></div>
         </section>
 
-        <section className="stats">
+        <section className="stats" hidden={activePage !== "Dashboard"}>
           <div className="stat-card">
             <div className="stat-icon blue"><ClipboardList /></div>
             <p>Total Incidents</p>
-            <h2>24</h2>
-            <span>Sample dashboard data</span>
+            <h2>{analyzedIncidents.length}</h2>
+<span>Analyzed in this session</span>
           </div>
           <div className="stat-card">
             <div className="stat-icon purple"><Brain /></div>
             <p>Memory Records</p>
-            <h2>18</h2>
-            <span>Sample dashboard data</span>
+            <h2>
+  {analyzedIncidents.reduce(
+    (total, incident) => total + incident.similarIncidents.length,
+    0
+  )}
+</h2>
+<span>Retrieved in this session</span>
           </div>
           <div className="stat-card">
             <div className="stat-icon orange"><AlertTriangle /></div>
             <p>Configuration Alerts</p>
-            <h2>03</h2>
-            <span>Sample dashboard data</span>
+            <h2>
+  {analyzedIncidents.filter(
+    (incident) => incident.revisionMismatch
+  ).length}
+</h2>
+<span>Detected in this session</span>
           </div>
           <div className="stat-card">
             <div className="stat-icon green"><Wrench /></div>
             <p>Verified Resolutions</p>
-            <h2>15</h2>
-            <span>Sample dashboard data</span>
+            <h2>{feedbackSaved ? 1 : 0}</h2>
+<span>Feedback saved in this session</span>
           </div>
         </section>
 
-        <section className="workspace">
+        <section className="workspace" hidden={activePage !== "Dashboard"}>
           <div className="section-heading">
             <div>
               <h2>Analyze Machine Incident</h2>
@@ -341,7 +543,7 @@ function App() {
           )}
         </section>
 
-        <footer>
+        <footer hidden={activePage !== "Dashboard"}>
           OpsWise AI © 2026 · Intelligent Industrial Maintenance Support
         </footer>
       </main>

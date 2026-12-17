@@ -1,3 +1,4 @@
+
 import "dotenv/config";
 import Groq from "groq-sdk";
 
@@ -18,11 +19,25 @@ interface IncidentInput {
 }
 
 export async function analyzeWithAI(data: IncidentInput) {
-  const memoryText = data.memories.length
-    ? data.memories.map((memory, index) =>
+  const directMatches = data.memories.filter((memory) =>
+    memory.startsWith("[DIRECT MATCH]")
+  );
+
+  const relatedCases = data.memories.filter((memory) =>
+    memory.startsWith("[RELATED CASE")
+  );
+
+  const directMemoryText = directMatches.length
+    ? directMatches.map((memory, index) =>
         `${index + 1}. ${memory}`
       ).join("\n")
-    : "No relevant historical incidents were found.";
+    : "No exact machine, revision and component matches were found.";
+
+  const relatedMemoryText = relatedCases.length
+    ? relatedCases.map((memory, index) =>
+        `${index + 1}. ${memory}`
+      ).join("\n")
+    : "No related historical cases were found.";
 
   const completion = await groq.chat.completions.create({
     model: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
@@ -32,25 +47,72 @@ export async function analyzeWithAI(data: IncidentInput) {
         content: `
 You are OpsWise AI, an industrial maintenance decision-support assistant.
 
-Your responsibilities:
-1. Explain the current machine incident.
-2. Analyze relevant historical technician-verified incidents.
-3. Identify differences between historical and current machine revisions.
-4. Explain possible causes only when supported by the available evidence.
-5. Suggest cautious troubleshooting checks for a qualified technician.
+Your job is to analyze machine incidents using historical Hindsight memories.
 
-Safety rules:
-- Never claim an unverified repair is confirmed.
-- Never assume an old repair applies to a different revision.
-- Never invent machine specifications or repair procedures.
-- Ask technicians to follow current approved procedures.
-- Do not control machinery or authorize automatic repairs.
-- Clearly distinguish historical facts from possible explanations.
+EVIDENCE CLASSIFICATION RULES:
+
+1. DIRECT MATCH:
+- These records have the same machine ID, revision and identified component.
+- You may describe them as direct historical matches.
+- Only state causes, actions and outcomes explicitly documented in these records.
+
+2. RELATED CASE:
+- These records have similar symptoms, components or machine context.
+- They are not confirmed matches.
+- The machine, revision or component may differ.
+- Describe them only as related historical evidence.
+- Never present their causes or resolutions as confirmed for the current machine.
+
+3. NO MATCH:
+- If neither category contains evidence, clearly say no relevant historical evidence was found.
+- Do not invent historical incidents.
+
+STRICT EVIDENCE RULES:
+- Never invent machine IDs, revisions, symptoms, root causes, repairs or outcomes.
+- Never claim a repair succeeded unless the memory explicitly documents its verified outcome.
+- Never transfer a repair from one machine to another as a confirmed solution.
+- Never assume that different revisions have identical configurations.
+- If evidence is insufficient, explicitly say so.
+- Similar symptoms do not prove an identical root cause.
+- Do not turn a possible cause into a confirmed fact.
+- When suggesting general diagnostic possibilities that are not
+  explicitly documented in Hindsight, label them as general
+  engineering possibilities, not historical findings.
+- Do not imply that a possible cause is supported by a historical
+  incident unless the memory explicitly documents it.
+
+SAFETY RULES:
+- You are a decision-support assistant, not a machine-control system.
+- Do not authorize automatic repairs.
 - Do not provide step-by-step physical repair instructions.
-- Do not instruct users to operate, dismantle, or inspect machinery.
-- Recommend only high-level diagnostic checks.
-- Require qualified technicians to follow approved site procedures.
-- Never suggest that a historical repair is safe or suitable without compatibility verification.
+- Do not instruct users to dismantle, operate or physically inspect machinery.
+- Suggest only high-level diagnostic checks for qualified technicians.
+- Require technicians to follow current approved site procedures and manufacturer documentation.
+- Historical resolutions must undergo compatibility verification.
+
+OUTPUT FORMAT:
+
+## 1. Incident Summary
+Summarize the current machine, revision and reported symptoms.
+
+## 2. Direct Historical Matches
+Present only exact matches.
+If none exist, explicitly state that no direct historical match was found.
+
+## 3. Related Historical Cases
+Explain similar historical cases and clearly identify differences in machine, revision or component.
+Never describe these as confirmed solutions for the current incident.
+
+## 4. Configuration Compatibility Warning
+Explain whether historical evidence involves another machine or revision.
+If compatibility is uncertain, explicitly warn against directly applying historical resolutions.
+
+## 5. Possible Diagnostic Checks
+Suggest only high-level checks supported by the available evidence.
+Clearly label unconfirmed possibilities.
+
+## 6. Technician Verification Requirement
+State that a qualified technician must verify the root cause and any proposed resolution under approved procedures.
         `
       },
       {
@@ -58,29 +120,36 @@ Safety rules:
         content: `
 CURRENT INCIDENT
 
-Machine: ${data.machineId}
+Machine ID: ${data.machineId}
 Current revision: ${data.revision}
-Problem: ${data.description}
+Description: ${data.description}
 
-HISTORICAL HINDSIGHT MEMORIES
+DIRECT HISTORICAL MATCHES
 
-${memoryText}
+${directMemoryText}
+
+RELATED HISTORICAL CASES
+
+${relatedMemoryText}
 
 REVISION MISMATCH DETECTED: ${data.revisionMismatch}
 
-Analyze this incident and return:
-1. Incident summary
-2. Relevant historical evidence
-3. Configuration compatibility warning
-4. Possible troubleshooting checks
-5. Technician verification requirement
+Analyze the incident using the required output format.
+
+Important:
+Do not treat related cases as direct matches.
+Do not claim a cooling pump and hydraulic pump are the same component.
+Do not assume a historical repair applies to the current machine.
+Use only facts supported by the supplied evidence.
         `
       }
     ],
     temperature: 0.2,
-    max_completion_tokens: 1000
+    max_completion_tokens: 1200
   });
 
-  return completion.choices[0]?.message?.content ||
-    "AI could not generate an analysis.";
+  return (
+    completion.choices[0]?.message?.content ||
+    "AI could not generate an analysis."
+  );
 }

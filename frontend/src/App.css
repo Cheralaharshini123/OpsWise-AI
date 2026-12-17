@@ -516,3 +516,24 @@ footer {
 .ai-analysis-content th {
   background: #eaf0f8;
 }
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-item:hover {
+  background: #263d5d;
+}
+
+.menu-item.active {
+  background: #29456d;
+}

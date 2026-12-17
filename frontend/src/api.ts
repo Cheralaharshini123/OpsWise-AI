@@ -49,3 +49,21 @@ export async function submitFeedback(data: {
 
   return response.data;
 }
+
+
+export interface MemoryRecord {
+  id: string;
+  text: string;
+  type?: string;
+  date?: string;
+}
+
+export async function getMemoryRecords() {
+  const response = await API.get<{
+    success: boolean;
+    total: number;
+    memories: MemoryRecord[];
+  }>("/memories");
+
+  return response.data;
+}
