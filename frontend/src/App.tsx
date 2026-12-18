@@ -12,15 +12,24 @@ import {
   Wrench,
   CheckCircle,
   Loader2,
+  LogOut,
 } from "lucide-react";
 import {
   analyzeIncident as analyzeIncidentAPI,
   submitFeedback,
   getMemoryRecords,
+  login as loginAPI,
+  getCurrentUser,
+  logout as logoutAPI,
+  type AuthUser,
   type AnalysisResult,
   type MemoryRecord,
+  getTechnicians,
+  createTechnician,
+  type Technician,
 } from "./api";
 import "./App.css";
+import Login from "./Login";
 
 function App() {
   const [machineId, setMachineId] = useState("P-101");
@@ -38,12 +47,74 @@ function App() {
   const [savingFeedback, setSavingFeedback] = useState(false);
   const [activePage, setActivePage] = useState("Dashboard");
 
+  const [user, setUser] = useState<AuthUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  useEffect(() => {
+    getCurrentUser()
+      .then((data) => setUser(data.user))
+      .catch(() => setUser(null))
+      .finally(() => setAuthLoading(false));
+  }, []);
+
+  const handleLogin = async (email: string, password: string) => {
+    const data = await loginAPI(email, password);
+    setUser(data.user);
+  };
+
+  const handleLogout = async () => {
+    try {
+      await logoutAPI();
+    } finally {
+      setUser(null);
+    }
+  };
+  const loadTechnicians = async () => {
+  setTechniciansLoading(true);
+  setTechnicianMessage("");
+
+  try {
+    const data = await getTechnicians();
+    setTechnicians(data.technicians);
+  } catch {
+    setTechnicianMessage("Unable to load technicians.");
+  } finally {
+    setTechniciansLoading(false);
+  }
+};
+
+const handleCreateTechnician = async (e: React.FormEvent) => {
+  e.preventDefault();
+  setTechnicianMessage("");
+
+  try {
+    await createTechnician({
+      email: technicianEmail,
+      password: technicianPassword,
+    });
+
+    setTechnicianEmail("");
+    setTechnicianPassword("");
+    setTechnicianMessage("Technician account created successfully!");
+    await loadTechnicians();
+  } catch (err: any) {
+    setTechnicianMessage(
+      err.response?.data?.message || "Unable to create technician."
+    );
+  }
+};
 const [analyzedIncidents, setAnalyzedIncidents] = useState<AnalysisResult[]>([]);
 const [memoryRecords, setMemoryRecords] = useState<MemoryRecord[]>([]);
 const [memoriesLoading, setMemoriesLoading] = useState(false);
 const [memoryError, setMemoryError] = useState("");
+const [technicians, setTechnicians] = useState<Technician[]>([]);
+const [techniciansLoading, setTechniciansLoading] = useState(false);
+const [technicianEmail, setTechnicianEmail] = useState("");
+const [technicianPassword, setTechnicianPassword] = useState("");
+const [technicianMessage, setTechnicianMessage] = useState("");
 
 useEffect(() => {
+    if (!user) return;
   const loadMemories = async () => {
     setMemoriesLoading(true);
     setMemoryError("");
@@ -60,7 +131,13 @@ useEffect(() => {
   };
 
   loadMemories();
-}, []);
+}, [user]);
+
+useEffect(() => {
+  if (user?.role !== "ADMIN") return;
+
+  loadTechnicians();
+}, [user]);
 
   const analyzeIncident = async () => {
     if (!machineId.trim() || !revision.trim() || !description.trim()) {
@@ -137,6 +214,14 @@ setMemoryRecords(updatedMemories.memories);
     }
   };
 
+    if (authLoading) {
+    return <div className="login-page">Checking session...</div>;
+  }
+
+  if (!user) {
+    return <Login onLogin={handleLogin} />;
+  }
+
   return (
     <div className="app">
       <aside className="sidebar">
@@ -177,6 +262,17 @@ setMemoryRecords(updatedMemories.memories);
 >
   <Cpu size={19} /> Machines
 </button>
+{user.role === "ADMIN" && (
+  <button
+    className={`menu-item ${activePage === "Manage Technicians" ? "active" : ""}`}
+    onClick={() => {
+      setActivePage("Manage Technicians");
+      loadTechnicians();
+    }}
+  >
+    <ShieldCheck size={19} /> Manage Technicians
+  </button>
+)}
 
         <div className="sidebar-bottom">
           <ShieldCheck size={19} />
@@ -193,8 +289,104 @@ setMemoryRecords(updatedMemories.memories);
             <h3>{activePage}</h3>
             <p>Industrial incident intelligence and memory system</p>
           </div>
-          <div className="status"><span /> System Online</div>
+          <div className="topbar-actions">
+  <div className="status">
+    <span /> System Online
+  </div>
+
+  <div className="user-info">
+    <span>{user.email}</span>
+    <span className="user-role">{user.role}</span>
+  </div>
+
+  <button className="logout-btn" onClick={handleLogout}>
+    <LogOut size={17} />
+    Logout
+  </button>
+</div>
         </header>
+
+{/* ADMIN: MANAGE TECHNICIANS */}
+{activePage === "Manage Technicians" && user.role === "ADMIN" && (
+  <section className="workspace">
+    <h2>Manage Technicians</h2>
+    <p>Create and manage technician login accounts.</p>
+
+    <div className="result">
+      <h3>Create Technician Account</h3>
+
+      <form onSubmit={handleCreateTechnician}>
+        <label>
+          Technician Email
+          <input
+            type="email"
+            value={technicianEmail}
+            onChange={(e) => setTechnicianEmail(e.target.value)}
+            placeholder="technician@example.com"
+            required
+          />
+        </label>
+
+        <label>
+          Temporary Password
+          <input
+            type="password"
+            value={technicianPassword}
+            onChange={(e) => setTechnicianPassword(e.target.value)}
+            placeholder="Minimum 12 characters"
+            minLength={12}
+            maxLength={128}
+            required
+          />
+        </label>
+
+        <button className="analyze-btn" type="submit">
+          Create Technician
+        </button>
+      </form>
+
+      {technicianMessage && <p>{technicianMessage}</p>}
+    </div>
+
+    <div className="result">
+      <h3>Registered Technicians</h3>
+
+      {techniciansLoading ? (
+  <p>Loading technicians...</p>
+) : technicians.length === 0 ? (
+  <p>No technicians registered yet.</p>
+) : (
+  <div className="technician-table-wrapper">
+    <table className="technician-table">
+      <thead>
+        <tr>
+          <th>Technician ID</th>
+          <th>Email Address</th>
+          <th>Created On</th>
+        </tr>
+      </thead>
+
+      <tbody>
+        {technicians.map((technician) => (
+          <tr key={technician.id}>
+            <td>TECH-{technician.id}</td>
+            <td>{technician.email}</td>
+            <td>
+              {new Date(technician.created_at).toLocaleDateString("en-IN", {
+                day: "2-digit",
+                month: "short",
+                year: "numeric",
+              })}
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  </div>
+)}
+    </div>
+  </section>
+)}
 
         {/* INCIDENTS PAGE */}
 {activePage === "Incidents" && (
@@ -378,6 +570,16 @@ setMemoryRecords(updatedMemories.memories);
             <h2>{feedbackSaved ? 1 : 0}</h2>
 <span>Feedback saved in this session</span>
           </div>
+          {user.role === "ADMIN" && (
+  <div className="stat-card">
+    <div className="stat-icon blue">
+      <ShieldCheck />
+    </div>
+    <p>Registered Technicians</p>
+    <h2>{technicians.length}</h2>
+    <span>Technician accounts</span>
+  </div>
+)}
         </section>
 
         <section className="workspace" hidden={activePage !== "Dashboard"}>

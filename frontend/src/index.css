@@ -109,3 +109,43 @@ code {
   padding: 4px 8px;
   background: var(--code-bg);
 }
+
+/* Fix overlapping login input borders */
+.login-input {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 50px;
+  padding: 0 14px;
+  border: 1px solid #dadce0;
+  border-radius: 9px;
+  background: #fff;
+  box-sizing: border-box;
+  box-shadow: none;
+}
+
+.login-input:focus-within {
+  border: 1px solid #1a73e8;
+  box-shadow: 0 0 0 2px rgba(26, 115, 232, 0.12);
+}
+
+.login-input input {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+  background: transparent;
+  font-size: 14px;
+  color: #202124;
+}
+
+.login-input input:focus {
+  border: none !important;
+  outline: none !important;
+  box-shadow: none !important;
+}

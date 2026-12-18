@@ -1,13 +1,68 @@
 
+import "dotenv/config";
 import express from "express";
 import cors from "cors";
-import dotenv from "dotenv";
+import cookieParser from "cookie-parser";
+import bcrypt from "bcryptjs";
+import jwt from "jsonwebtoken";
+import rateLimit from "express-rate-limit";
+
 import { hindsight, BANK_ID } from "./hindsight.js";
 import { analyzeWithAI } from "./ai.js";
+import { pool, initializeDatabase } from "./db.js";
+import { requireAuth, requireRole } from "./authMiddleware.js";
 
-dotenv.config();
+const app = express();
+const PORT = process.env.PORT || 5000;
 
-// Remove exact and highly similar duplicate memories
+// Validate required authentication settings
+if (
+  !process.env.JWT_SECRET ||
+  !process.env.ADMIN_EMAIL ||
+  !process.env.ADMIN_PASSWORD_HASH ||
+  !process.env.DATABASE_URL
+) {
+  throw new Error("Missing authentication or database environment variables.");
+}
+
+// CORS configuration
+const allowedOrigins = [
+  "http://localhost:5173",
+  process.env.FRONTEND_URL
+].filter((origin): origin is string => Boolean(origin));
+
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(new Error("Origin not allowed by CORS"));
+      }
+    },
+    credentials: true
+  })
+);
+
+app.use(express.json());
+app.use(cookieParser());
+
+// Login rate limiter
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    success: false,
+    message: "Too many login attempts. Try again in 15 minutes."
+  }
+});
+
+// --------------------------------------------------
+// EXISTING MEMORY CLASSIFICATION FUNCTIONS
+// --------------------------------------------------
+
 function removeDuplicateMemories(memories: string[]): string[] {
   const uniqueMemories: string[] = [];
 
@@ -44,17 +99,14 @@ function removeDuplicateMemories(memories: string[]): string[] {
   return uniqueMemories;
 }
 
-// Extract machine ID from a historical memory
 function getMachineId(memory: string): string | null {
   return memory.match(/\b[A-Z]-\d+\b/i)?.[0]?.toUpperCase() ?? null;
 }
 
-// Extract machine revision
 function getRevision(memory: string): string | null {
   return memory.match(/\bREV-[A-Z0-9]+\b/i)?.[0]?.toUpperCase() ?? null;
 }
 
-// Identify machine component
 function getComponent(memory: string): string | null {
   const text = memory.toLowerCase();
 
@@ -68,7 +120,6 @@ function getComponent(memory: string): string | null {
   return null;
 }
 
-// Check whether the historical memory contains a similar symptom
 function hasSimilarSymptoms(
   description: string,
   memory: string
@@ -95,19 +146,10 @@ function hasSimilarSymptoms(
   );
 }
 
-const app = express();
-const PORT = process.env.PORT || 5000;
+// --------------------------------------------------
+// HEALTH CHECK
+// --------------------------------------------------
 
-// Middleware
-app.use(
-  cors({
-    origin: "http://localhost:5173"
-  })
-);
-
-app.use(express.json());
-
-// Health check
 app.get("/api/health", (req, res) => {
   res.status(200).json({
     success: true,
@@ -116,8 +158,251 @@ app.get("/api/health", (req, res) => {
   });
 });
 
-// Retrieve stored memories from Hindsight
-app.get("/api/memories", async (req, res) => {
+// --------------------------------------------------
+// AUTHENTICATION
+// --------------------------------------------------
+
+app.post("/api/auth/login", loginLimiter, async (req, res) => {
+  try {
+    const { email, password } = req.body;
+
+    if (
+      typeof email !== "string" ||
+      typeof password !== "string" ||
+      !email.trim() ||
+      !password
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Email and password are required."
+      });
+    }
+
+    const normalizedEmail = email.trim().toLowerCase();
+
+    let user: {
+      id: string;
+      email: string;
+      role: "ADMIN" | "TECHNICIAN";
+    } | null = null;
+
+    // Check administrator credentials
+    if (
+      normalizedEmail === process.env.ADMIN_EMAIL!.trim().toLowerCase()
+    ) {
+      const validPassword = await bcrypt.compare(
+        password,
+        process.env.ADMIN_PASSWORD_HASH!
+      );
+
+      if (validPassword) {
+        user = {
+          id: "admin",
+          email: process.env.ADMIN_EMAIL!,
+          role: "ADMIN"
+        };
+      }
+    } else {
+      // Check technician account in PostgreSQL
+      const result = await pool.query(
+        `SELECT id, email, password_hash
+         FROM technicians
+         WHERE LOWER(email) = $1`,
+        [normalizedEmail]
+      );
+
+      if (result.rows.length > 0) {
+        const technician = result.rows[0];
+
+        const validPassword = await bcrypt.compare(
+          password,
+          technician.password_hash
+        );
+
+        if (validPassword) {
+          user = {
+            id: String(technician.id),
+            email: technician.email,
+            role: "TECHNICIAN"
+          };
+        }
+      }
+    }
+
+    if (!user) {
+      return res.status(401).json({
+        success: false,
+        message: "Invalid email or password."
+      });
+    }
+
+    const token = jwt.sign(
+      {
+        id: user.id,
+        email: user.email,
+        role: user.role
+      },
+      process.env.JWT_SECRET!,
+      { expiresIn: "8h" }
+    );
+
+    res.cookie("opswise_session", token, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 8 * 60 * 60 * 1000,
+      path: "/"
+    });
+
+    return res.status(200).json({
+      success: true,
+      user
+    });
+  } catch (error) {
+    console.error("Login error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to log in."
+    });
+  }
+});
+
+// Get current logged-in user
+app.get("/api/auth/me", requireAuth, (req, res) => {
+  return res.status(200).json({
+    success: true,
+    user: res.locals.authUser
+  });
+});
+
+// Logout
+app.post("/api/auth/logout", (req, res) => {
+  res.clearCookie("opswise_session", {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production",
+    sameSite: "lax",
+    path: "/"
+  });
+
+  return res.status(200).json({
+    success: true,
+    message: "Logged out successfully."
+  });
+});
+
+// --------------------------------------------------
+// ADMIN: TECHNICIAN ACCOUNT MANAGEMENT
+// --------------------------------------------------
+
+// List technician accounts
+app.get(
+  "/api/admin/technicians",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+    try {
+      const result = await pool.query(
+        `SELECT id, email, created_at
+         FROM technicians
+         ORDER BY created_at DESC`
+      );
+
+      return res.status(200).json({
+        success: true,
+        technicians: result.rows
+      });
+    } catch (error) {
+      console.error("Technician list error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to retrieve technician accounts."
+      });
+    }
+  }
+);
+
+// Create technician account
+app.post(
+  "/api/admin/technicians",
+  requireAuth,
+  requireRole("ADMIN"),
+  async (req, res) => {
+    try {
+      const { email, password } = req.body;
+
+      if (
+        typeof email !== "string" ||
+        typeof password !== "string" ||
+        !email.trim() ||
+        password.length < 12 ||
+        password.length > 128
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Provide a valid email and a password between 12 and 128 characters."
+        });
+      }
+
+      const normalizedEmail = email.trim().toLowerCase();
+
+      const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+      if (!emailPattern.test(normalizedEmail)) {
+        return res.status(400).json({
+          success: false,
+          message: "Please provide a valid email address."
+        });
+      }
+
+      if (
+        normalizedEmail === process.env.ADMIN_EMAIL!.trim().toLowerCase()
+      ) {
+        return res.status(409).json({
+          success: false,
+          message: "This email is reserved for the administrator."
+        });
+      }
+
+      const passwordHash = await bcrypt.hash(password, 12);
+
+      const result = await pool.query(
+        `INSERT INTO technicians (email, password_hash)
+         VALUES ($1, $2)
+         RETURNING id, email, created_at`,
+        [normalizedEmail, passwordHash]
+      );
+
+      return res.status(201).json({
+        success: true,
+        message: "Technician account created successfully.",
+        technician: result.rows[0]
+      });
+    } catch (error: any) {
+      if (error.code === "23505") {
+        return res.status(409).json({
+          success: false,
+          message: "An account with this email already exists."
+        });
+      }
+
+      console.error("Technician creation error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to create technician account."
+      });
+    }
+  }
+);
+
+// --------------------------------------------------
+// HINDSIGHT: RETRIEVE STORED MEMORIES
+// Both ADMIN and TECHNICIAN can access
+// --------------------------------------------------
+
+app.get("/api/memories", requireAuth, async (req, res) => {
   try {
     const result = await hindsight.listMemories(BANK_ID, {
       limit: 100,
@@ -144,158 +429,176 @@ app.get("/api/memories", async (req, res) => {
   }
 });
 
-// Analyze machine incident using Hindsight and Groq
-app.post("/api/incidents/analyze", async (req, res) => {
-  try {
-    const { machineId, revision, description } = req.body;
+// --------------------------------------------------
+// INCIDENT ANALYSIS: HINDSIGHT + GROQ
+// Both ADMIN and TECHNICIAN can access
+// --------------------------------------------------
 
-    if (!machineId || !revision || !description) {
-      return res.status(400).json({
-        success: false,
-        message: "Machine ID, revision and description are required."
-      });
-    }
+app.post(
+  "/api/incidents/analyze",
+  requireAuth,
+  async (req, res) => {
+    try {
+      const { machineId, revision, description } = req.body;
 
-    // 1. Retrieve historical memories
-    const memoryResult = await hindsight.recall(
-      BANK_ID,
-      `${machineId} ${revision} ${description}`
-    );
+      if (
+        typeof machineId !== "string" ||
+        typeof revision !== "string" ||
+        typeof description !== "string" ||
+        !machineId.trim() ||
+        !revision.trim() ||
+        !description.trim()
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Machine ID, revision and description are required."
+        });
+      }
 
-    const rawMemories = memoryResult.results.map(
-      (item) => item.text
-    );
-
-    const memories = removeDuplicateMemories(rawMemories);
-
-    // 2. Classify historical evidence
-    const directMatches: string[] = [];
-    const relatedCases: string[] = [];
-
-    let revisionMismatch = false;
-    let machineMismatch = false;
-
-    const currentComponent = getComponent(description);
-
-    for (const memory of memories) {
-      const oldMachine = getMachineId(memory);
-      const oldRevision = getRevision(memory);
-      const oldComponent = getComponent(memory);
-
-      const sameMachine =
-        oldMachine?.toUpperCase() === machineId.toUpperCase();
-
-      const sameRevision =
-        oldRevision?.toUpperCase() === revision.toUpperCase();
-
-      const sameComponent =
-        currentComponent !== null &&
-        oldComponent !== null &&
-        currentComponent === oldComponent;
-
-      const similarSymptoms = hasSimilarSymptoms(
-        description,
-        memory
+      // 1. Retrieve historical memories
+      const memoryResult = await hindsight.recall(
+        BANK_ID,
+        `${machineId} ${revision} ${description}`
       );
 
-      // Exact machine, revision and component match
-      if (sameMachine && sameRevision && sameComponent) {
-        directMatches.push(`[DIRECT MATCH] ${memory}`);
-        continue;
-      }
+      const rawMemories = memoryResult.results.map(
+        (item) => item.text
+      );
 
-      // Same machine but different revision
-      if (sameMachine && oldRevision && !sameRevision) {
-        revisionMismatch = true;
-      }
+      const memories = removeDuplicateMemories(rawMemories);
 
-      // Related historical evidence
-      if (sameComponent || similarSymptoms || sameMachine) {
-        relatedCases.push(
-          `[RELATED CASE - VERIFY COMPATIBILITY] ${memory}`
+      // 2. Classify historical evidence
+      const directMatches: string[] = [];
+      const relatedCases: string[] = [];
+
+      let revisionMismatch = false;
+      let machineMismatch = false;
+
+      const currentComponent = getComponent(description);
+
+      for (const memory of memories) {
+        const oldMachine = getMachineId(memory);
+        const oldRevision = getRevision(memory);
+        const oldComponent = getComponent(memory);
+
+        const sameMachine =
+          oldMachine?.toUpperCase() === machineId.toUpperCase();
+
+        const sameRevision =
+          oldRevision?.toUpperCase() === revision.toUpperCase();
+
+        const sameComponent =
+          currentComponent !== null &&
+          oldComponent !== null &&
+          currentComponent === oldComponent;
+
+        const similarSymptoms = hasSimilarSymptoms(
+          description,
+          memory
         );
 
-        if (!sameMachine && oldMachine) {
-          machineMismatch = true;
+        if (sameMachine && sameRevision && sameComponent) {
+          directMatches.push(`[DIRECT MATCH] ${memory}`);
+          continue;
+        }
+
+        if (sameMachine && oldRevision && !sameRevision) {
+          revisionMismatch = true;
+        }
+
+        if (sameComponent || similarSymptoms || sameMachine) {
+          relatedCases.push(
+            `[RELATED CASE - VERIFY COMPATIBILITY] ${memory}`
+          );
+
+          if (!sameMachine && oldMachine) {
+            machineMismatch = true;
+          }
         }
       }
+
+      // 3. Send classified evidence to Groq
+      const classifiedMemories = [
+        ...directMatches,
+        ...relatedCases
+      ];
+
+      const aiAnalysis = await analyzeWithAI({
+        machineId,
+        revision,
+        description,
+        memories: classifiedMemories,
+        revisionMismatch
+      });
+
+      // 4. Return analysis
+      return res.status(200).json({
+        success: true,
+        machineId,
+        currentRevision: revision,
+        description,
+        similarIncidents: classifiedMemories,
+        directMatches,
+        relatedCases,
+        revisionMismatch,
+        machineMismatch,
+        warning:
+          machineMismatch || revisionMismatch
+            ? "Some historical evidence comes from a different machine or revision. Verify compatibility before applying any previous resolution."
+            : "Verify historical evidence against the current machine configuration.",
+        aiAnalysis
+      });
+    } catch (error) {
+      console.error("Incident analysis error:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to analyze incident using Hindsight and Groq."
+      });
     }
-
-    // 3. Send classified evidence to Groq
-    const classifiedMemories = [
-      ...directMatches,
-      ...relatedCases
-    ];
-
-    const aiAnalysis = await analyzeWithAI({
-      machineId,
-      revision,
-      description,
-      memories: classifiedMemories,
-      revisionMismatch
-    });
-
-    // 4. Return analysis
-    return res.status(200).json({
-      success: true,
-      machineId,
-      currentRevision: revision,
-      description,
-      similarIncidents: classifiedMemories,
-      directMatches,
-      relatedCases,
-      revisionMismatch,
-      machineMismatch,
-      warning:
-        machineMismatch || revisionMismatch
-          ? "Some historical evidence comes from a different machine or revision. Verify compatibility before applying any previous resolution."
-          : "Verify historical evidence against the current machine configuration.",
-      aiAnalysis
-    });
-
-  } catch (error) {
-    console.error("Incident analysis error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to analyze incident using Hindsight and Groq."
-    });
   }
-});
+);
 
-// Store technician-verified incident feedback
-app.post("/api/incidents/feedback", async (req, res) => {
-  try {
-    const {
-      machineId,
-      revision,
-      description,
-      rootCause,
-      resolution,
-      verified
-    } = req.body;
+// --------------------------------------------------
+// STORE TECHNICIAN-VERIFIED FEEDBACK
+// Both ADMIN and TECHNICIAN can access
+// --------------------------------------------------
 
-    if (
-      !machineId ||
-      !revision ||
-      !description ||
-      !rootCause ||
-      !resolution
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Please provide all incident and repair details."
-      });
-    }
+app.post(
+  "/api/incidents/feedback",
+  requireAuth,
+  async (req, res) => {
+    try {
+      const {
+        machineId,
+        revision,
+        description,
+        rootCause,
+        resolution,
+        verified
+      } = req.body;
 
-    if (verified !== true) {
-      return res.status(400).json({
-        success: false,
-        message: "Only technician-verified repairs can be stored."
-      });
-    }
+      if (
+        !machineId ||
+        !revision ||
+        !description ||
+        !rootCause ||
+        !resolution
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Please provide all incident and repair details."
+        });
+      }
 
-    const memory = `
+      if (verified !== true) {
+        return res.status(400).json({
+          success: false,
+          message: "Only technician-verified repairs can be stored."
+        });
+      }
+
+      const memory = `
 Technician-verified industrial incident:
 Machine ID: ${machineId}
 Machine Revision: ${revision}
@@ -305,26 +608,38 @@ Verified Resolution: ${resolution}
 Verification Status: Confirmed by technician.
 `;
 
-    await hindsight.retain(BANK_ID, memory);
+      await hindsight.retain(BANK_ID, memory);
 
-    return res.status(200).json({
-      success: true,
-      message: "Technician-verified incident stored in Hindsight."
-    });
+      return res.status(200).json({
+        success: true,
+        message: "Technician-verified incident stored in Hindsight."
+      });
+    } catch (error) {
+      console.error("Feedback storage error:", error);
 
-  } catch (error) {
-    console.error("Feedback storage error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to store technician feedback."
-    });
+      return res.status(500).json({
+        success: false,
+        message: "Unable to store technician feedback."
+      });
+    }
   }
-});
+);
 
-// Start server
-app.listen(PORT, () => {
-  console.log(
-    `OpsWise AI backend running at http://localhost:${PORT}`
-  );
+// --------------------------------------------------
+// START SERVER AFTER DATABASE INITIALIZATION
+// --------------------------------------------------
+
+async function startServer() {
+  await initializeDatabase();
+
+  app.listen(PORT, () => {
+    console.log(
+      `OpsWise AI backend running on port ${PORT}`
+    );
+  });
+}
+
+startServer().catch((error) => {
+  console.error("Server startup failed:", error);
+  process.exit(1);
 });
