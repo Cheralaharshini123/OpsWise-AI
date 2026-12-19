@@ -28,8 +28,9 @@ if (
 // CORS configuration
 const allowedOrigins = [
   "http://localhost:5173",
-  process.env.FRONTEND_URL
-].filter((origin): origin is string => Boolean(origin));
+  "https://ops-wise-ai.vercel.app",
+  process.env.FRONTEND_URL?.trim().replace(/\/+$/, ""),
+].filter(Boolean);
 
 app.use(
   cors({
@@ -37,10 +38,11 @@ app.use(
       if (!origin || allowedOrigins.includes(origin)) {
         callback(null, true);
       } else {
+        console.error("Blocked CORS origin:", origin);
         callback(new Error("Origin not allowed by CORS"));
       }
     },
-    credentials: true
+    credentials: true,
   })
 );
 
@@ -473,6 +475,7 @@ app.post(
 
       let revisionMismatch = false;
       let machineMismatch = false;
+      let repeatFailureCount = 0;
 
       const currentComponent = getComponent(description);
 
@@ -496,6 +499,10 @@ app.post(
           description,
           memory
         );
+        // Count matching failures on the same machine and component
+if (sameMachine && sameComponent && similarSymptoms) {
+  repeatFailureCount++;
+}
 
         if (sameMachine && sameRevision && sameComponent) {
           directMatches.push(`[DIRECT MATCH] ${memory}`);
@@ -531,11 +538,27 @@ app.post(
         revisionMismatch
       });
 
+      const rootCauseMatch = aiAnalysis.match(
+  /SUGGESTED_ROOT_CAUSE\**\s*:\s*([\s\S]*?)(?=SUGGESTED_RESOLUTION\**\s*:|$)/i
+);
+
+const resolutionMatch = aiAnalysis.match(
+  /SUGGESTED_RESOLUTION\**\s*:\s*([\s\S]*?)$/i
+);
+
+const suggestedRootCause =
+  rootCauseMatch?.[1]?.replace(/\*\*/g, "").trim() ||
+  "Requires technician investigation.";
+
+const suggestedResolution =
+  resolutionMatch?.[1]?.replace(/\*\*/g, "").trim() ||
+  "Pending technician verification.";
       // 4. Return analysis
       return res.status(200).json({
         success: true,
         machineId,
         currentRevision: revision,
+        repeatFailureCount,
         description,
         similarIncidents: classifiedMemories,
         directMatches,
@@ -546,7 +569,9 @@ app.post(
           machineMismatch || revisionMismatch
             ? "Some historical evidence comes from a different machine or revision. Verify compatibility before applying any previous resolution."
             : "Verify historical evidence against the current machine configuration.",
-        aiAnalysis
+        aiAnalysis,
+        suggestedRootCause,
+suggestedResolution
       });
     } catch (error) {
       console.error("Incident analysis error:", error);
