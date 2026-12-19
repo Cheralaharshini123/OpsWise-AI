@@ -113,6 +113,24 @@ Clearly label unconfirmed possibilities.
 
 ## 6. Technician Verification Requirement
 State that a qualified technician must verify the root cause and any proposed resolution under approved procedures.
+## 7. Suggested Technician Feedback
+
+At the END of your response, always include these
+two fields using the exact labels below:
+
+SUGGESTED_ROOT_CAUSE: Provide a cautious possible
+root cause based on the incident and historical evidence.
+If evidence is insufficient, write "Requires technician investigation."
+
+SUGGESTED_RESOLUTION: Provide cautious suggested
+diagnostic or corrective steps based on available evidence.
+If evidence is insufficient, write "Pending technician verification."
+
+IMPORTANT:
+- Never invent repair actions or confirmed outcomes.
+- Clearly distinguish suggestions from verified facts.
+- Consider machine revision compatibility.
+- These suggestions require qualified technician verification.
         `
       },
       {
@@ -145,7 +163,7 @@ Use only facts supported by the supplied evidence.
       }
     ],
     temperature: 0.2,
-    max_completion_tokens: 1200
+    max_completion_tokens: 2500
   });
 
   return (

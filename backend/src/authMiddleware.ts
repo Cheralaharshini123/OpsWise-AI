@@ -13,7 +13,14 @@ export function requireAuth(
   res: Response,
   next: NextFunction
 ) {
-  const token = req.cookies?.opswise_session;
+  const authHeader = req.headers.authorization;
+
+  const bearerToken =
+    authHeader?.startsWith("Bearer ")
+      ? authHeader.substring(7).trim()
+      : null;
+
+  const token = bearerToken || req.cookies?.opswise_session;
 
   if (!token) {
     return res.status(401).json({
@@ -30,6 +37,14 @@ export function requireAuth(
     }
 
     const decoded = jwt.verify(token, secret) as AuthUser;
+
+    if (
+      !decoded.id ||
+      !decoded.email ||
+      !["ADMIN", "TECHNICIAN"].includes(decoded.role)
+    ) {
+      throw new Error("Invalid token payload");
+    }
 
     res.locals.authUser = decoded;
     next();

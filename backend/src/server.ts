@@ -15,22 +15,24 @@ import { requireAuth, requireRole } from "./authMiddleware.js";
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Validate required authentication settings
+// Validate required environment variables
 if (
   !process.env.JWT_SECRET ||
   !process.env.ADMIN_EMAIL ||
   !process.env.ADMIN_PASSWORD_HASH ||
   !process.env.DATABASE_URL
 ) {
-  throw new Error("Missing authentication or database environment variables.");
+  throw new Error(
+    "Missing authentication or database environment variables."
+  );
 }
 
 // CORS configuration
 const allowedOrigins = [
   "http://localhost:5173",
   "https://ops-wise-ai.vercel.app",
-  process.env.FRONTEND_URL?.trim().replace(/\/+$/, ""),
-].filter(Boolean);
+  process.env.FRONTEND_URL?.trim().replace(/\/+$/, "")
+].filter(Boolean) as string[];
 
 app.use(
   cors({
@@ -43,6 +45,8 @@ app.use(
       }
     },
     credentials: true,
+    allowedHeaders: ["Content-Type", "Authorization"],
+    methods: ["GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS"]
   })
 );
 
@@ -62,7 +66,7 @@ const loginLimiter = rateLimit({
 });
 
 // --------------------------------------------------
-// EXISTING MEMORY CLASSIFICATION FUNCTIONS
+// MEMORY CLASSIFICATION FUNCTIONS
 // --------------------------------------------------
 
 function removeDuplicateMemories(memories: string[]): string[] {
@@ -153,7 +157,7 @@ function hasSimilarSymptoms(
 // --------------------------------------------------
 
 app.get("/api/health", (req, res) => {
-  res.status(200).json({
+  return res.status(200).json({
     success: true,
     message: "OpsWise AI backend is running!",
     status: "online"
@@ -188,7 +192,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
       role: "ADMIN" | "TECHNICIAN";
     } | null = null;
 
-    // Check administrator credentials
+    // Administrator authentication
     if (
       normalizedEmail === process.env.ADMIN_EMAIL!.trim().toLowerCase()
     ) {
@@ -205,7 +209,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
         };
       }
     } else {
-      // Check technician account in PostgreSQL
+      // Technician authentication
       const result = await pool.query(
         `SELECT id, email, password_hash
          FROM technicians
@@ -248,17 +252,21 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
       { expiresIn: "8h" }
     );
 
+    // Keep cookie authentication as fallback
     res.cookie("opswise_session", token, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
+      sameSite:
+        process.env.NODE_ENV === "production" ? "none" : "lax",
       maxAge: 8 * 60 * 60 * 1000,
       path: "/"
     });
 
+    // Return token for Bearer authentication
     return res.status(200).json({
       success: true,
-      user
+      user,
+      token
     });
   } catch (error) {
     console.error("Login error:", error);
@@ -270,7 +278,7 @@ app.post("/api/auth/login", loginLimiter, async (req, res) => {
   }
 });
 
-// Get current logged-in user
+// Current logged-in user
 app.get("/api/auth/me", requireAuth, (req, res) => {
   return res.status(200).json({
     success: true,
@@ -283,7 +291,8 @@ app.post("/api/auth/logout", (req, res) => {
   res.clearCookie("opswise_session", {
     httpOnly: true,
     secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
+    sameSite:
+      process.env.NODE_ENV === "production" ? "none" : "lax",
     path: "/"
   });
 
@@ -297,7 +306,7 @@ app.post("/api/auth/logout", (req, res) => {
 // ADMIN: TECHNICIAN ACCOUNT MANAGEMENT
 // --------------------------------------------------
 
-// List technician accounts
+// List technicians
 app.get(
   "/api/admin/technicians",
   requireAuth,
@@ -325,7 +334,7 @@ app.get(
   }
 );
 
-// Create technician account
+// Create technician
 app.post(
   "/api/admin/technicians",
   requireAuth,
@@ -343,12 +352,12 @@ app.post(
       ) {
         return res.status(400).json({
           success: false,
-          message: "Provide a valid email and a password between 12 and 128 characters."
+          message:
+            "Provide a valid email and a password between 12 and 128 characters."
         });
       }
 
       const normalizedEmail = email.trim().toLowerCase();
-
       const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
       if (!emailPattern.test(normalizedEmail)) {
@@ -401,7 +410,6 @@ app.post(
 
 // --------------------------------------------------
 // HINDSIGHT: RETRIEVE STORED MEMORIES
-// Both ADMIN and TECHNICIAN can access
 // --------------------------------------------------
 
 app.get("/api/memories", requireAuth, async (req, res) => {
@@ -433,7 +441,6 @@ app.get("/api/memories", requireAuth, async (req, res) => {
 
 // --------------------------------------------------
 // INCIDENT ANALYSIS: HINDSIGHT + GROQ
-// Both ADMIN and TECHNICIAN can access
 // --------------------------------------------------
 
 app.post(
@@ -453,7 +460,8 @@ app.post(
       ) {
         return res.status(400).json({
           success: false,
-          message: "Machine ID, revision and description are required."
+          message:
+            "Machine ID, revision and description are required."
         });
       }
 
@@ -499,10 +507,10 @@ app.post(
           description,
           memory
         );
-        // Count matching failures on the same machine and component
-if (sameMachine && sameComponent && similarSymptoms) {
-  repeatFailureCount++;
-}
+
+        if (sameMachine && sameComponent && similarSymptoms) {
+          repeatFailureCount++;
+        }
 
         if (sameMachine && sameRevision && sameComponent) {
           directMatches.push(`[DIRECT MATCH] ${memory}`);
@@ -539,20 +547,21 @@ if (sameMachine && sameComponent && similarSymptoms) {
       });
 
       const rootCauseMatch = aiAnalysis.match(
-  /SUGGESTED_ROOT_CAUSE\**\s*:\s*([\s\S]*?)(?=SUGGESTED_RESOLUTION\**\s*:|$)/i
-);
+        /SUGGESTED_ROOT_CAUSE\**\s*:\s*([\s\S]*?)(?=SUGGESTED_RESOLUTION\**\s*:|$)/i
+      );
 
-const resolutionMatch = aiAnalysis.match(
-  /SUGGESTED_RESOLUTION\**\s*:\s*([\s\S]*?)$/i
-);
+      const resolutionMatch = aiAnalysis.match(
+        /SUGGESTED_RESOLUTION\**\s*:\s*([\s\S]*?)$/i
+      );
 
-const suggestedRootCause =
-  rootCauseMatch?.[1]?.replace(/\*\*/g, "").trim() ||
-  "Requires technician investigation.";
+      const suggestedRootCause =
+        rootCauseMatch?.[1]?.replace(/\*\*/g, "").trim() ||
+        "Requires technician investigation.";
 
-const suggestedResolution =
-  resolutionMatch?.[1]?.replace(/\*\*/g, "").trim() ||
-  "Pending technician verification.";
+      const suggestedResolution =
+        resolutionMatch?.[1]?.replace(/\*\*/g, "").trim() ||
+        "Pending technician verification.";
+
       // 4. Return analysis
       return res.status(200).json({
         success: true,
@@ -571,14 +580,15 @@ const suggestedResolution =
             : "Verify historical evidence against the current machine configuration.",
         aiAnalysis,
         suggestedRootCause,
-suggestedResolution
+        suggestedResolution
       });
     } catch (error) {
       console.error("Incident analysis error:", error);
 
       return res.status(500).json({
         success: false,
-        message: "Unable to analyze incident using Hindsight and Groq."
+        message:
+          "Unable to analyze incident using Hindsight and Groq."
       });
     }
   }
@@ -586,7 +596,6 @@ suggestedResolution
 
 // --------------------------------------------------
 // STORE TECHNICIAN-VERIFIED FEEDBACK
-// Both ADMIN and TECHNICIAN can access
 // --------------------------------------------------
 
 app.post(
@@ -612,14 +621,16 @@ app.post(
       ) {
         return res.status(400).json({
           success: false,
-          message: "Please provide all incident and repair details."
+          message:
+            "Please provide all incident and repair details."
         });
       }
 
       if (verified !== true) {
         return res.status(400).json({
           success: false,
-          message: "Only technician-verified repairs can be stored."
+          message:
+            "Only technician-verified repairs can be stored."
         });
       }
 
@@ -637,21 +648,23 @@ Verification Status: Confirmed by technician.
 
       return res.status(200).json({
         success: true,
-        message: "Technician-verified incident stored in Hindsight."
+        message:
+          "Technician-verified incident stored in Hindsight."
       });
     } catch (error) {
       console.error("Feedback storage error:", error);
 
       return res.status(500).json({
         success: false,
-        message: "Unable to store technician feedback."
+        message:
+          "Unable to store technician feedback."
       });
     }
   }
 );
 
 // --------------------------------------------------
-// START SERVER AFTER DATABASE INITIALIZATION
+// START SERVER
 // --------------------------------------------------
 
 async function startServer() {
